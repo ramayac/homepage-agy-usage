@@ -18,7 +18,7 @@ builds:
       - -mod=readonly
       - -buildvcs=false
     ldflags:
-      - -s -w -X main.version={{.Version}} -X main.commit={{.ShortCommit}} -X main.date={{.Date}}
+      - -s -w -X main.version={{.Tag}} -X main.commit={{.ShortCommit}} -X main.date={{.Date}}
     goos:
       - linux
       - darwin

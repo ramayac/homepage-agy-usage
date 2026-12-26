@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,24 +19,21 @@ const (
 	defaultCacheTTL     = 15 * time.Minute
 	defaultCmdTimeout   = 30 * time.Second
 	fallbackAgyBin      = "agy"
+	preferredAgyPath    = "/root/.local/bin/agy"
+	maxDotEnvBytes      = 64 << 10 // 64 KiB
 )
 
-var (
-	preferredAgyPath = "/root/.local/bin/agy"
-	isExecutableFile = checkExecutableFile
-)
+var isExecutableFile = checkExecutableFile
 
-// Config holds runtime settings parsed from flags and environment variables.
+// Config holds runtime settings parsed from CLI flags and environment variables.
 type Config struct {
-	Port               string
-	AgyBin             string
-	PollInterval       time.Duration
-	CacheTTL           time.Duration
-	CmdTimeout         time.Duration
-	ShowVersion        bool
-	Upgrade            bool
-	FromSource         bool
-	RequireAttestation bool
+	Port         string
+	AgyBin       string
+	PollInterval time.Duration
+	CacheTTL     time.Duration
+	CmdTimeout   time.Duration
+	ShowVersion  bool
+	ShowHelp     bool
 }
 
 func checkExecutableFile(path string) bool {
@@ -53,18 +51,45 @@ func defaultAgyBin() string {
 	return fallbackAgyBin
 }
 
-// loadDotEnv reads KEY=VALUE pairs from path without overriding set env vars.
-func loadDotEnv(path string) error {
-	f, err := os.Open(path) // #nosec G304 -- loads local .env config file
+func isAllowedEnvKey(k string) bool {
+	switch k {
+	case "PORT", "AGY_BIN", "POLL_INTERVAL", "CACHE_TTL", "CMD_TIMEOUT":
+		return true
+	default:
+		return false
+	}
+}
+
+// readDotEnv reads allowlisted KEY=VALUE pairs from a regular .env file capped at 64 KiB.
+// Missing files return (nil, nil); non-regular files (directories, FIFOs, symlinks, devices) fail closed.
+func readDotEnv(path string) (map[string]string, error) {
+	info, err := os.Lstat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return nil, nil
 		}
-		return err
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+
+	f, err := os.Open(path) // #nosec G304 -- opens validated regular local .env config file
+	if err != nil {
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
-	sc := bufio.NewScanner(f)
+	raw, err := io.ReadAll(io.LimitReader(f, maxDotEnvBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxDotEnvBytes {
+		return nil, fmt.Errorf("%s exceeds %d bytes", path, maxDotEnvBytes)
+	}
+
+	values := make(map[string]string)
+	sc := bufio.NewScanner(bytes.NewReader(raw))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -76,19 +101,46 @@ func loadDotEnv(path string) error {
 			continue
 		}
 		k = strings.TrimSpace(k)
+		if !isAllowedEnvKey(k) {
+			continue
+		}
 		v = strings.TrimSpace(v)
 		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
 			v = v[1 : len(v)-1]
 		}
-		if k != "" {
-			if _, exists := os.LookupEnv(k); !exists {
-				if err := os.Setenv(k, v); err != nil {
-					return err
-				}
+		values[k] = v
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+// envWithDotEnv returns a lookup function where set process env vars take precedence over dotEnv values.
+func envWithDotEnv(lookup func(string) (string, bool), dotEnv map[string]string) func(string) string {
+	return func(key string) string {
+		if lookup != nil {
+			if val, ok := lookup(key); ok {
+				return val
 			}
 		}
+		return dotEnv[key]
 	}
-	return sc.Err()
+}
+
+// PrintUsage writes CLI help text to w.
+func PrintUsage(w io.Writer) {
+	_, _ = fmt.Fprint(w, `Usage: homepage-agy-usage [flags]
+
+Flags:
+  --port string            HTTP listen port, 1-65535 (env: PORT, default "8080")
+  --agy-bin string         Path to agy executable (env: AGY_BIN, default "/root/.local/bin/agy" or "agy")
+  --poll-interval duration Background poll interval (env: POLL_INTERVAL, default 5m)
+  --cache-ttl duration     Max snapshot age before HTTP 503 error (>= poll-interval, env: CACHE_TTL, default 15m)
+  --cmd-timeout duration   Timeout per agy execution (env: CMD_TIMEOUT, default 30s)
+  --version                Print version and exit
+  -h, --help               Show this help and exit
+`)
 }
 
 // ParseConfig parses CLI flags and environment variables into a validated Config.
@@ -98,105 +150,102 @@ func ParseConfig(args []string, getenv func(string) string) (Config, error) {
 		getenv = func(string) string { return "" }
 	}
 
-	envPort := strings.TrimSpace(getenv("PORT"))
-	if envPort == "" {
-		envPort = defaultPort
-	}
-	envAgyBin := strings.TrimSpace(getenv("AGY_BIN"))
-	envPoll := strings.TrimSpace(getenv("POLL_INTERVAL"))
-	if envPoll == "" {
-		envPoll = defaultPollInterval.String()
-	}
-	envTTL := strings.TrimSpace(getenv("CACHE_TTL"))
-	if envTTL == "" {
-		envTTL = defaultCacheTTL.String()
-	}
-	envTimeout := strings.TrimSpace(getenv("CMD_TIMEOUT"))
-	if envTimeout == "" {
-		envTimeout = defaultCmdTimeout.String()
-	}
-
 	fs := flag.NewFlagSet("homepage-agy-usage", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
 	var (
-		portFlag               string
-		agyBinFlag             string
-		pollFlag               string
-		ttlFlag                string
-		timeoutFlag            string
-		versionFlag            bool
-		upgradeFlag            bool
-		fromSourceFlag         bool
-		requireAttestationFlag bool
+		portFlag    string
+		agyBinFlag  string
+		pollFlag    string
+		ttlFlag     string
+		timeoutFlag string
+		versionFlag bool
 	)
 
-	fs.StringVar(&portFlag, "port", envPort, "HTTP listen port")
-	fs.StringVar(&agyBinFlag, "agy-bin", envAgyBin, "Path to agy executable")
-	fs.StringVar(&pollFlag, "poll-interval", envPoll, "Background poll interval")
-	fs.StringVar(&ttlFlag, "cache-ttl", envTTL, "Maximum age of cached snapshot before error")
-	fs.StringVar(&timeoutFlag, "cmd-timeout", envTimeout, "Timeout for agy command execution")
+	fs.StringVar(&portFlag, "port", "", "HTTP listen port")
+	fs.StringVar(&agyBinFlag, "agy-bin", "", "Path to agy executable")
+	fs.StringVar(&pollFlag, "poll-interval", "", "Background poll interval")
+	fs.StringVar(&ttlFlag, "cache-ttl", "", "Maximum age of cached snapshot before error")
+	fs.StringVar(&timeoutFlag, "cmd-timeout", "", "Timeout for agy command execution")
 	fs.BoolVar(&versionFlag, "version", false, "Print version and exit")
-	fs.BoolVar(&upgradeFlag, "upgrade", false, "Upgrade binary from GitHub Releases")
-	fs.BoolVar(&fromSourceFlag, "from-source", false, "Build from tag with go install during --upgrade")
-	fs.BoolVar(&requireAttestationFlag, "require-attestation", false, "Fail --upgrade if provenance attestation is unavailable")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return Config{ShowHelp: true}, nil
+		}
 		return Config{}, err
 	}
 	if fs.NArg() > 0 {
 		return Config{}, fmt.Errorf("unexpected positional arguments: %s", strings.Join(fs.Args(), " "))
 	}
-
-	cfg := Config{
-		ShowVersion:        versionFlag,
-		Upgrade:            upgradeFlag,
-		FromSource:         fromSourceFlag,
-		RequireAttestation: requireAttestationFlag,
+	if versionFlag {
+		return Config{ShowVersion: true}, nil
 	}
 
-	if (cfg.FromSource || cfg.RequireAttestation) && !cfg.Upgrade {
-		return Config{}, fmt.Errorf("--from-source and --require-attestation require --upgrade")
-	}
-	if cfg.ShowVersion || cfg.Upgrade {
-		return cfg, nil
+	setFlags := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		setFlags[f.Name] = true
+	})
+
+	resolveValue := func(flagName, flagVal, envKey, fallback string) string {
+		if setFlags[flagName] {
+			return strings.TrimSpace(flagVal)
+		}
+		if envVal := strings.TrimSpace(getenv(envKey)); envVal != "" {
+			return envVal
+		}
+		return fallback
 	}
 
-	portStr := strings.TrimSpace(portFlag)
+	portStr := resolveValue("port", portFlag, "PORT", defaultPort)
 	portNum, err := strconv.Atoi(portStr)
 	if err != nil || portNum < 1 || portNum > 65535 {
 		return Config{}, fmt.Errorf("invalid PORT %q (must be an integer between 1 and 65535)", portStr)
 	}
-	cfg.Port = strconv.Itoa(portNum)
 
-	agyBin := strings.TrimSpace(agyBinFlag)
-	if agyBin == "" {
+	var agyBin string
+	if setFlags["agy-bin"] {
+		agyBin = strings.TrimSpace(agyBinFlag)
+		if agyBin == "" {
+			return Config{}, errors.New("invalid AGY_BIN: must not be empty")
+		}
+	} else if envBin := strings.TrimSpace(getenv("AGY_BIN")); envBin != "" {
+		agyBin = envBin
+	} else {
 		agyBin = defaultAgyBin()
 	}
 	if strings.ContainsRune(agyBin, '\x00') {
-		return Config{}, fmt.Errorf("invalid AGY_BIN: contains NUL byte")
+		return Config{}, errors.New("invalid AGY_BIN: contains NUL byte")
 	}
-	cfg.AgyBin = agyBin
 
-	pollInterval, err := parsePositiveDuration("POLL_INTERVAL", pollFlag)
+	pollRaw := resolveValue("poll-interval", pollFlag, "POLL_INTERVAL", defaultPollInterval.String())
+	pollInterval, err := parsePositiveDuration("POLL_INTERVAL", pollRaw)
 	if err != nil {
 		return Config{}, err
 	}
-	cfg.PollInterval = pollInterval
 
-	cacheTTL, err := parsePositiveDuration("CACHE_TTL", ttlFlag)
+	ttlRaw := resolveValue("cache-ttl", ttlFlag, "CACHE_TTL", defaultCacheTTL.String())
+	cacheTTL, err := parsePositiveDuration("CACHE_TTL", ttlRaw)
 	if err != nil {
 		return Config{}, err
 	}
-	cfg.CacheTTL = cacheTTL
+	if cacheTTL < pollInterval {
+		return Config{}, fmt.Errorf("invalid CACHE_TTL %s (must be greater than or equal to POLL_INTERVAL %s)", cacheTTL, pollInterval)
+	}
 
-	cmdTimeout, err := parsePositiveDuration("CMD_TIMEOUT", timeoutFlag)
+	timeoutRaw := resolveValue("cmd-timeout", timeoutFlag, "CMD_TIMEOUT", defaultCmdTimeout.String())
+	cmdTimeout, err := parsePositiveDuration("CMD_TIMEOUT", timeoutRaw)
 	if err != nil {
 		return Config{}, err
 	}
-	cfg.CmdTimeout = cmdTimeout
 
-	return cfg, nil
+	return Config{
+		Port:         strconv.Itoa(portNum),
+		AgyBin:       agyBin,
+		PollInterval: pollInterval,
+		CacheTTL:     cacheTTL,
+		CmdTimeout:   cmdTimeout,
+	}, nil
 }
 
 func parsePositiveDuration(name, raw string) (time.Duration, error) {

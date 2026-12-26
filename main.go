@@ -9,10 +9,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
-
-	"github.com/ramayac/homepage-agy-usage/internal/upgrade"
 )
 
 var (
@@ -39,48 +38,50 @@ func newHandler(cache *UsageCache) http.Handler {
 		})
 	})
 	mux.HandleFunc("GET /usage", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, cache.Response())
+		resp := cache.Response()
+		statusCode := http.StatusOK
+		if resp.Status != "ok" {
+			statusCode = http.StatusServiceUnavailable
+		}
+		writeJSON(w, statusCode, resp)
 	})
 	return mux
 }
 
 func writeJSON(w http.ResponseWriter, statusCode int, v any) {
-	payload, err := json.Marshal(v)
-	if err != nil {
-		http.Error(w, `{"status":"error"}`, http.StatusInternalServerError)
-		return
-	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+
+	payload, err := json.Marshal(v)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"status":"error"}`))
+		return
+	}
 	w.WriteHeader(statusCode)
 	_, _ = w.Write(payload)
 }
 
 func main() {
-	if err := loadDotEnv(".env"); err != nil {
+	if earlyCfg, err := ParseConfig(os.Args[1:], nil); err == nil {
+		if earlyCfg.ShowHelp {
+			PrintUsage(os.Stdout)
+			return
+		}
+		if earlyCfg.ShowVersion {
+			fmt.Println(formatVersion())
+			return
+		}
+	}
+
+	dotEnv, err := readDotEnv(".env")
+	if err != nil {
 		log.Fatalf("load .env: %v", err)
 	}
 
-	cfg, err := ParseConfig(os.Args[1:], os.Getenv)
+	cfg, err := ParseConfig(os.Args[1:], envWithDotEnv(os.LookupEnv, dotEnv))
 	if err != nil {
 		log.Fatalf("config error: %v", err)
-	}
-
-	if cfg.ShowVersion {
-		fmt.Println(formatVersion())
-		return
-	}
-
-	if cfg.Upgrade {
-		_, err := upgrade.RunWithOptions(upgrade.Options{
-			FromSource:         cfg.FromSource,
-			RequireAttestation: cfg.RequireAttestation,
-			CurrentVersion:     version,
-		})
-		if err != nil {
-			log.Fatalf("upgrade error: %v", err)
-		}
-		return
 	}
 
 	runner := NewAgyRunner(cfg.AgyBin, cfg.CmdTimeout)
@@ -98,7 +99,18 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	go cache.StartPolling(ctx, cfg.PollInterval)
+	// Run initial poll synchronously before accepting HTTP traffic so first requests see live quota.
+	cache.PollOnce(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+
+	var pollWG sync.WaitGroup
+	pollWG.Add(1)
+	go func() {
+		defer pollWG.Done()
+		cache.RunTicker(ctx, cfg.PollInterval)
+	}()
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -112,6 +124,8 @@ func main() {
 
 	select {
 	case err := <-errCh:
+		stop()
+		pollWG.Wait()
 		if err != nil {
 			log.Fatalf("server error: %v", err)
 		}
@@ -121,5 +135,6 @@ func main() {
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			log.Printf("shutdown error: %v", err)
 		}
+		pollWG.Wait()
 	}
 }

@@ -7,7 +7,7 @@ It runs `agy usage --json` in the background and exposes flat JSON on `GET /usag
 
 Keep this repository simple:
 - Use the Go standard library only. Do not add external dependencies to `go.mod`.
-- Build a static binary with `CGO_ENABLED=0` for 64-bit Linux and macOS.
+- Build a static binary with `CGO_ENABLED=0` for `linux/amd64`.
 - Run one initial `agy` poll synchronously before serving HTTP, then poll in the background only. HTTP handlers must read from the in-memory cache only.
 
 ## Architecture

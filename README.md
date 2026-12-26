@@ -39,10 +39,10 @@ The server runs one initial poll before accepting connections, and HTTP handlers
 
 ### `GET /healthz`
 
-Returns server liveness and version metadata (`v`-prefixed tag on releases):
+Returns server liveness, version (`v`-prefixed tag on releases), and commit metadata:
 
 ```json
-{"status":"ok","version":"v0.1.0"}
+{"status":"ok","version":"v0.1.0","commit":"abc1234"}
 ```
 
 ## Configuration

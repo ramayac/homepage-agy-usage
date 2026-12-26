@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -132,6 +133,38 @@ func TestFormatCountdownAndSummary(t *testing.T) {
 	}
 	if got := FormatSummary(BucketSnapshot{Present: false}, now); got != "--" {
 		t.Errorf("FormatSummary missing = %q, want %q", got, "--")
+	}
+}
+
+func TestApplyBuildInfo(t *testing.T) {
+	origVer, origCommit, origDate := version, commit, date
+	defer func() {
+		version, commit, date = origVer, origCommit, origDate
+	}()
+
+	version, commit, date = "dev", "none", "unknown"
+	applyBuildInfo(&debug.BuildInfo{
+		Main: debug.Module{Version: "v0.2.0"},
+		Settings: []debug.BuildSetting{
+			{Key: "vcs.revision", Value: "1234567890abcdef"},
+			{Key: "vcs.time", Value: "2026-12-26T05:00:00Z"},
+		},
+	})
+	if version != "v0.2.0" || commit != "1234567" || date != "2026-12-26T05:00:00Z" {
+		t.Fatalf("got (%q, %q, %q), want (v0.2.0, 1234567, 2026-12-26T05:00:00Z)", version, commit, date)
+	}
+
+	// Existing ldflags values must not be overwritten.
+	version, commit, date = "v1.0.0", "deadbee", "2026-12-26T00:00:00Z"
+	applyBuildInfo(&debug.BuildInfo{
+		Main: debug.Module{Version: "v0.2.0"},
+		Settings: []debug.BuildSetting{
+			{Key: "vcs.revision", Value: "9999999999"},
+			{Key: "vcs.time", Value: "2026-01-01T00:00:00Z"},
+		},
+	})
+	if version != "v1.0.0" || commit != "deadbee" || date != "2026-12-26T00:00:00Z" {
+		t.Fatalf("ldflags values overwritten: got (%q, %q, %q)", version, commit, date)
 	}
 }
 
@@ -436,7 +469,7 @@ func TestHTTPHandlersStatusCodesHeadersAndNoExec(t *testing.T) {
 	if err := json.Unmarshal(recH.Body.Bytes(), &hResp); err != nil {
 		t.Fatalf("decode /healthz: %v", err)
 	}
-	if hResp.Status != "ok" || hResp.Version != version {
+	if hResp.Status != "ok" || hResp.Version != version || hResp.Commit != commit {
 		t.Errorf("/healthz = %+v", hResp)
 	}
 

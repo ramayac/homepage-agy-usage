@@ -21,10 +21,8 @@ builds:
       - -s -w -X main.version={{.Tag}} -X main.commit={{.ShortCommit}} -X main.date={{.Date}}
     goos:
       - linux
-      - darwin
     goarch:
       - amd64
-      - arm64
 
 archives:
   - id: default

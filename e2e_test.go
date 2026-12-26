@@ -127,7 +127,7 @@ EOF
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if health.Status != "ok" || health.Version != "v0.1.0" {
+	if health.Status != "ok" || health.Version != "v0.1.0" || health.Commit != "abc1234" {
 		t.Fatalf("/healthz = %+v", health)
 	}
 

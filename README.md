@@ -34,8 +34,8 @@ The server runs one initial poll before accepting connections, and HTTP handlers
 ```
 
 - Countdowns update on every HTTP read against the current wall clock (`3d 21h`, `2h 21m`, `14m`, `<1m`, `Now`, or `--`).
-- On poll failure, the server keeps the last valid snapshot until `CACHE_TTL` expires.
-- If the initial poll fails or `CACHE_TTL` expires, `GET /usage` returns `HTTP 503` with `"status": "error"` and `"--"` for reset and summary fields so Homepage percent tiles do not display a false `0%` quota.
+- On poll failure, the server keeps the last valid snapshot until `AGY_USAGE_CACHE_TTL` expires.
+- If the initial poll fails or `AGY_USAGE_CACHE_TTL` expires, `GET /usage` returns `HTTP 503` with `"status": "error"` and `"--"` for reset and summary fields so Homepage percent tiles do not display a false `0%` quota.
 
 ### `GET /healthz`
 
@@ -53,11 +53,11 @@ Only regular `.env` files up to 64 KiB are read, and only the five configuration
 
 | Env Var | CLI Flag | Default | Description |
 | --- | --- | --- | --- |
-| `PORT` | `--port` | `8080` | HTTP listen port (`1` to `65535`). |
-| `AGY_BIN` | `--agy-bin` | `/root/.local/bin/agy` or `agy` | Path to the `agy` binary. Uses `/root/.local/bin/agy` when executable, otherwise falls back to `agy` on `PATH`. |
-| `POLL_INTERVAL` | `--poll-interval` | `5m` | Interval between background `agy usage --json` polls. |
-| `CACHE_TTL` | `--cache-ttl` | `15m` | Maximum age of a valid snapshot before `GET /usage` returns `HTTP 503` (`CACHE_TTL` must be `>= POLL_INTERVAL`). |
-| `CMD_TIMEOUT` | `--cmd-timeout` | `30s` | Maximum execution time for each `agy` invocation. |
+| `AGY_USAGE_PORT` | `--port` | `8080` | HTTP listen port (`1` to `65535`). |
+| `AGY_USAGE_BIN` | `--agy-bin` | `/root/.local/bin/agy` or `agy` | Path to the `agy` binary. Uses `/root/.local/bin/agy` when executable, otherwise falls back to `agy` on `PATH`. |
+| `AGY_USAGE_POLL_INTERVAL` | `--poll-interval` | `5m` | Interval between background `agy usage --json` polls. |
+| `AGY_USAGE_CACHE_TTL` | `--cache-ttl` | `15m` | Maximum age of a valid snapshot before `GET /usage` returns `HTTP 503` (`AGY_USAGE_CACHE_TTL` must be `>= AGY_USAGE_POLL_INTERVAL`). |
+| `AGY_USAGE_CMD_TIMEOUT` | `--cmd-timeout` | `30s` | Maximum execution time for each `agy` invocation. |
 
 Additional CLI flags:
 

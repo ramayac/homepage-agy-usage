@@ -206,11 +206,11 @@ func TestParseConfigAndDotEnvPrecedence(t *testing.T) {
 
 	t.Run("flags override env and equal cache-ttl == poll-interval allowed", func(t *testing.T) {
 		env := map[string]string{
-			"PORT":          "9000",
-			"AGY_BIN":       "/env/agy",
-			"POLL_INTERVAL": "2m",
-			"CACHE_TTL":     "6m",
-			"CMD_TIMEOUT":   "10s",
+			"AGY_USAGE_PORT":          "9000",
+			"AGY_USAGE_BIN":           "/env/agy",
+			"AGY_USAGE_POLL_INTERVAL": "2m",
+			"AGY_USAGE_CACHE_TTL":     "6m",
+			"AGY_USAGE_CMD_TIMEOUT":   "10s",
 		}
 		getenv := func(k string) string { return env[k] }
 		cfg, err := ParseConfig([]string{
@@ -243,7 +243,7 @@ func TestParseConfigAndDotEnvPrecedence(t *testing.T) {
 		}
 
 		envFile := filepath.Join(dir, ".env")
-		content := "# comment\nexport PORT=8181\nPOLL_INTERVAL=\"3m\"\nCACHE_TTL='9m'\nPATH=/evil/bin\nLD_PRELOAD=/evil.so\n"
+		content := "# comment\nexport AGY_USAGE_PORT=8181\nAGY_USAGE_POLL_INTERVAL=\"3m\"\nAGY_USAGE_CACHE_TTL='9m'\nPORT=9999\nPATH=/evil/bin\nLD_PRELOAD=/evil.so\n"
 		if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -267,6 +267,9 @@ func TestParseConfigAndDotEnvPrecedence(t *testing.T) {
 		if err != nil {
 			t.Fatalf("readDotEnv failed: %v", err)
 		}
+		if _, exists := dotEnv["PORT"]; exists {
+			t.Fatal("readDotEnv accepted unprefixed key PORT")
+		}
 		if _, exists := dotEnv["PATH"]; exists {
 			t.Fatal("readDotEnv accepted non-allowlisted key PATH")
 		}
@@ -275,20 +278,20 @@ func TestParseConfigAndDotEnvPrecedence(t *testing.T) {
 		}
 
 		lookup := func(k string) (string, bool) {
-			if k == "PORT" {
+			if k == "AGY_USAGE_PORT" {
 				return "8282", true
 			}
 			return "", false
 		}
 		getenv := envWithDotEnv(lookup, dotEnv)
-		if got := getenv("PORT"); got != "8282" {
-			t.Errorf("PORT = %q, want %q", got, "8282")
+		if got := getenv("AGY_USAGE_PORT"); got != "8282" {
+			t.Errorf("AGY_USAGE_PORT = %q, want %q", got, "8282")
 		}
-		if got := getenv("POLL_INTERVAL"); got != "3m" {
-			t.Errorf("POLL_INTERVAL = %q, want %q", got, "3m")
+		if got := getenv("AGY_USAGE_POLL_INTERVAL"); got != "3m" {
+			t.Errorf("AGY_USAGE_POLL_INTERVAL = %q, want %q", got, "3m")
 		}
-		if got := getenv("CACHE_TTL"); got != "9m" {
-			t.Errorf("CACHE_TTL = %q, want %q", got, "9m")
+		if got := getenv("AGY_USAGE_CACHE_TTL"); got != "9m" {
+			t.Errorf("AGY_USAGE_CACHE_TTL = %q, want %q", got, "9m")
 		}
 	})
 
@@ -529,11 +532,11 @@ func FuzzParseConfig(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, port, agyBin, poll, ttl, timeout, extraArg string) {
 		env := map[string]string{
-			"PORT":          port,
-			"AGY_BIN":       agyBin,
-			"POLL_INTERVAL": poll,
-			"CACHE_TTL":     ttl,
-			"CMD_TIMEOUT":   timeout,
+			"AGY_USAGE_PORT":          port,
+			"AGY_USAGE_BIN":           agyBin,
+			"AGY_USAGE_POLL_INTERVAL": poll,
+			"AGY_USAGE_CACHE_TTL":     ttl,
+			"AGY_USAGE_CMD_TIMEOUT":   timeout,
 		}
 		var args []string
 		if extraArg != "" {

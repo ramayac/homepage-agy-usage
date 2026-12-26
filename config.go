@@ -53,7 +53,7 @@ func defaultAgyBin() string {
 
 func isAllowedEnvKey(k string) bool {
 	switch k {
-	case "PORT", "AGY_BIN", "POLL_INTERVAL", "CACHE_TTL", "CMD_TIMEOUT":
+	case "AGY_USAGE_PORT", "AGY_USAGE_BIN", "AGY_USAGE_POLL_INTERVAL", "AGY_USAGE_CACHE_TTL", "AGY_USAGE_CMD_TIMEOUT":
 		return true
 	default:
 		return false
@@ -133,11 +133,11 @@ func PrintUsage(w io.Writer) {
 	_, _ = fmt.Fprint(w, `Usage: homepage-agy-usage [flags]
 
 Flags:
-  --port string            HTTP listen port, 1-65535 (env: PORT, default "8080")
-  --agy-bin string         Path to agy executable (env: AGY_BIN, default "/root/.local/bin/agy" or "agy")
-  --poll-interval duration Background poll interval (env: POLL_INTERVAL, default 5m)
-  --cache-ttl duration     Max snapshot age before HTTP 503 error (>= poll-interval, env: CACHE_TTL, default 15m)
-  --cmd-timeout duration   Timeout per agy execution (env: CMD_TIMEOUT, default 30s)
+  --port string            HTTP listen port, 1-65535 (env: AGY_USAGE_PORT, default "8080")
+  --agy-bin string         Path to agy executable (env: AGY_USAGE_BIN, default "/root/.local/bin/agy" or "agy")
+  --poll-interval duration Background poll interval (env: AGY_USAGE_POLL_INTERVAL, default 5m)
+  --cache-ttl duration     Max snapshot age before HTTP 503 error (>= poll-interval, env: AGY_USAGE_CACHE_TTL, default 15m)
+  --cmd-timeout duration   Timeout per agy execution (env: AGY_USAGE_CMD_TIMEOUT, default 30s)
   --version                Print version and exit
   -h, --help               Show this help and exit
 `)
@@ -197,44 +197,44 @@ func ParseConfig(args []string, getenv func(string) string) (Config, error) {
 		return fallback
 	}
 
-	portStr := resolveValue("port", portFlag, "PORT", defaultPort)
+	portStr := resolveValue("port", portFlag, "AGY_USAGE_PORT", defaultPort)
 	portNum, err := strconv.Atoi(portStr)
 	if err != nil || portNum < 1 || portNum > 65535 {
-		return Config{}, fmt.Errorf("invalid PORT %q (must be an integer between 1 and 65535)", portStr)
+		return Config{}, fmt.Errorf("invalid AGY_USAGE_PORT %q (must be an integer between 1 and 65535)", portStr)
 	}
 
 	var agyBin string
 	if setFlags["agy-bin"] {
 		agyBin = strings.TrimSpace(agyBinFlag)
 		if agyBin == "" {
-			return Config{}, errors.New("invalid AGY_BIN: must not be empty")
+			return Config{}, errors.New("invalid AGY_USAGE_BIN: must not be empty")
 		}
-	} else if envBin := strings.TrimSpace(getenv("AGY_BIN")); envBin != "" {
+	} else if envBin := strings.TrimSpace(getenv("AGY_USAGE_BIN")); envBin != "" {
 		agyBin = envBin
 	} else {
 		agyBin = defaultAgyBin()
 	}
 	if strings.ContainsRune(agyBin, '\x00') {
-		return Config{}, errors.New("invalid AGY_BIN: contains NUL byte")
+		return Config{}, errors.New("invalid AGY_USAGE_BIN: contains NUL byte")
 	}
 
-	pollRaw := resolveValue("poll-interval", pollFlag, "POLL_INTERVAL", defaultPollInterval.String())
-	pollInterval, err := parsePositiveDuration("POLL_INTERVAL", pollRaw)
+	pollRaw := resolveValue("poll-interval", pollFlag, "AGY_USAGE_POLL_INTERVAL", defaultPollInterval.String())
+	pollInterval, err := parsePositiveDuration("AGY_USAGE_POLL_INTERVAL", pollRaw)
 	if err != nil {
 		return Config{}, err
 	}
 
-	ttlRaw := resolveValue("cache-ttl", ttlFlag, "CACHE_TTL", defaultCacheTTL.String())
-	cacheTTL, err := parsePositiveDuration("CACHE_TTL", ttlRaw)
+	ttlRaw := resolveValue("cache-ttl", ttlFlag, "AGY_USAGE_CACHE_TTL", defaultCacheTTL.String())
+	cacheTTL, err := parsePositiveDuration("AGY_USAGE_CACHE_TTL", ttlRaw)
 	if err != nil {
 		return Config{}, err
 	}
 	if cacheTTL < pollInterval {
-		return Config{}, fmt.Errorf("invalid CACHE_TTL %s (must be greater than or equal to POLL_INTERVAL %s)", cacheTTL, pollInterval)
+		return Config{}, fmt.Errorf("invalid AGY_USAGE_CACHE_TTL %s (must be greater than or equal to AGY_USAGE_POLL_INTERVAL %s)", cacheTTL, pollInterval)
 	}
 
-	timeoutRaw := resolveValue("cmd-timeout", timeoutFlag, "CMD_TIMEOUT", defaultCmdTimeout.String())
-	cmdTimeout, err := parsePositiveDuration("CMD_TIMEOUT", timeoutRaw)
+	timeoutRaw := resolveValue("cmd-timeout", timeoutFlag, "AGY_USAGE_CMD_TIMEOUT", defaultCmdTimeout.String())
+	cmdTimeout, err := parsePositiveDuration("AGY_USAGE_CMD_TIMEOUT", timeoutRaw)
 	if err != nil {
 		return Config{}, err
 	}

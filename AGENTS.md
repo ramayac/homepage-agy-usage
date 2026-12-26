@@ -13,7 +13,7 @@ Keep this repository simple:
 ## Architecture
 
 - `main.go`: CLI entry point (`--help`, `--version`), initial synchronous poll, HTTP server (`GET /usage`, `GET /healthz`), timeouts, and graceful shutdown.
-- `config.go`: Regular-file `.env` reader (64 KiB cap, allowlisted config keys only) and `ParseConfig(args, getenv)` configuration parser (`CACHE_TTL >= POLL_INTERVAL`).
+- `config.go`: Regular-file `.env` reader (64 KiB cap, allowlisted `AGY_USAGE_*` config keys only) and `ParseConfig(args, getenv)` configuration parser (`AGY_USAGE_CACHE_TTL >= AGY_USAGE_POLL_INTERVAL`).
 - `usage.go`: `agy usage --json` runner with 1 MiB stream limits on both stdout and stderr, JSON parser, countdown and summary formatters, and `sync.RWMutex` snapshot cache.
 - `main_test.go`: Unit tests and fuzz tests (`FuzzParseUsageJSON`, `FuzzParseConfig`).
 - `e2e_test.go`: Real-binary end-to-end test (`CGO_ENABLED=0`) using a temporary mock `agy` script and `SIGTERM`.

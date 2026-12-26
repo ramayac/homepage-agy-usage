@@ -89,7 +89,7 @@ EOF
 		"--cache-ttl", "600ms",
 		"--cmd-timeout", "5s",
 	)
-	srvCmd.Env = append(os.Environ(), "PORT=", "AGY_BIN=")
+	srvCmd.Env = append(os.Environ(), "AGY_USAGE_PORT=", "AGY_USAGE_BIN=")
 	if err := srvCmd.Start(); err != nil {
 		t.Fatalf("start server: %v", err)
 	}

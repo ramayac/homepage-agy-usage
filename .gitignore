@@ -1,0 +1,10 @@
+# Binary and build output
+homepage-agy-usage
+dist/
+
+# Local environment overrides
+.env
+
+# Coverage and test artifacts
+coverage.out
+*.test

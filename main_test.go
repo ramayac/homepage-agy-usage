@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,13 +9,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-const realAgySampleJSON = `{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t64%\t2026-12-29T22:25:48Z\nGemini Models\tFive Hour Limit Remaining\t89%\t2026-12-26T08:34:13Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t\n","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"command":{"name":"usage","data":{"description":"Quota summary","groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.6431138515472412,"reset_time":"2026-12-29T22:25:48Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.8924344778060913,"reset_time":"2026-12-26T08:34:13Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1}]}]}}}`
+const realAgySampleJSON = `{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t64%\t2026-12-29T22:25:48Z\nGemini Models\tFive Hour Limit Remaining\t89%\t2026-12-26T08:34:13Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t\n","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"cache_creation_tokens":0,"total_tokens":0},"command":{"name":"usage","data":{"description":"Quota summary","groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.6431138515472412,"reset_time":"2026-12-29T22:25:48Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.8924344778060913,"reset_time":"2026-12-26T08:34:13Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1}]}]}}}`
 
 func TestParseUsageJSON_RealPayload(t *testing.T) {
 	snap, err := ParseUsageJSON([]byte(realAgySampleJSON))
@@ -132,6 +135,30 @@ func TestFormatCountdownAndSummary(t *testing.T) {
 	}
 }
 
+func TestCheckExecutableFile(t *testing.T) {
+	dir := t.TempDir()
+	execFile := filepath.Join(dir, "run.sh")
+	nonExecFile := filepath.Join(dir, "data.txt")
+	if err := os.WriteFile(execFile, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nonExecFile, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !checkExecutableFile(execFile) {
+		t.Errorf("expected %s to be executable", execFile)
+	}
+	if checkExecutableFile(nonExecFile) {
+		t.Errorf("expected %s not to be executable", nonExecFile)
+	}
+	if checkExecutableFile(dir) {
+		t.Errorf("expected directory %s not to be executable file", dir)
+	}
+	if checkExecutableFile(filepath.Join(dir, "missing")) {
+		t.Error("expected missing path not to be executable")
+	}
+}
+
 func TestParseConfigAndDotEnvPrecedence(t *testing.T) {
 	origCheck := isExecutableFile
 	defer func() { isExecutableFile = origCheck }()
@@ -158,7 +185,26 @@ func TestParseConfigAndDotEnvPrecedence(t *testing.T) {
 		}
 	})
 
-	t.Run("flags override env", func(t *testing.T) {
+	t.Run("help and version flags succeed without reading env", func(t *testing.T) {
+		for _, flagArg := range []string{"-h", "--help"} {
+			cfg, err := ParseConfig([]string{flagArg}, nil)
+			if err != nil || !cfg.ShowHelp {
+				t.Fatalf("ParseConfig(%q) = (%+v, %v), want ShowHelp=true", flagArg, cfg, err)
+			}
+		}
+		var helpBuf bytes.Buffer
+		PrintUsage(&helpBuf)
+		if !strings.Contains(helpBuf.String(), "--cache-ttl") {
+			t.Errorf("PrintUsage missing --cache-ttl: %q", helpBuf.String())
+		}
+
+		vCfg, err := ParseConfig([]string{"--version"}, nil)
+		if err != nil || !vCfg.ShowVersion {
+			t.Fatalf("ParseConfig(--version) = (%+v, %v), want ShowVersion=true", vCfg, err)
+		}
+	})
+
+	t.Run("flags override env and equal cache-ttl == poll-interval allowed", func(t *testing.T) {
 		env := map[string]string{
 			"PORT":          "9000",
 			"AGY_BIN":       "/env/agy",
@@ -170,44 +216,78 @@ func TestParseConfigAndDotEnvPrecedence(t *testing.T) {
 		cfg, err := ParseConfig([]string{
 			"--port", "9091",
 			"--agy-bin", "/flag/agy",
-			"--poll-interval", "1m",
+			"--poll-interval", "4m",
 			"--cache-ttl", "4m",
 			"--cmd-timeout", "5s",
 		}, getenv)
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		if cfg.Port != "9091" || cfg.AgyBin != "/flag/agy" || cfg.PollInterval != time.Minute || cfg.CacheTTL != 4*time.Minute || cfg.CmdTimeout != 5*time.Second {
+		if cfg.Port != "9091" || cfg.AgyBin != "/flag/agy" || cfg.PollInterval != 4*time.Minute || cfg.CacheTTL != 4*time.Minute || cfg.CmdTimeout != 5*time.Second {
 			t.Errorf("flags did not override env: %+v", cfg)
 		}
 	})
 
-	t.Run("loadDotEnv does not override set env vars", func(t *testing.T) {
+	t.Run("readDotEnv allowlists keys, enforces regular file and size cap, and preserves env precedence", func(t *testing.T) {
 		dir := t.TempDir()
+		if m, err := readDotEnv(filepath.Join(dir, "missing.env")); err != nil || m != nil {
+			t.Fatalf("missing .env = (%v, %v), want (nil, nil)", m, err)
+		}
+
+		envDir := filepath.Join(dir, "dir.env")
+		if err := os.Mkdir(envDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readDotEnv(envDir); err == nil {
+			t.Fatal("expected error when .env is a directory")
+		}
+
 		envFile := filepath.Join(dir, ".env")
-		content := "# comment\nPORT=8181\nPOLL_INTERVAL=\"3m\"\nCACHE_TTL='9m'\n"
+		content := "# comment\nexport PORT=8181\nPOLL_INTERVAL=\"3m\"\nCACHE_TTL='9m'\nPATH=/evil/bin\nLD_PRELOAD=/evil.so\n"
 		if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 
-		t.Setenv("PORT", "8282")
-		_ = os.Unsetenv("POLL_INTERVAL")
-		_ = os.Unsetenv("CACHE_TTL")
-		t.Cleanup(func() {
-			_ = os.Unsetenv("POLL_INTERVAL")
-			_ = os.Unsetenv("CACHE_TTL")
-		})
+		symEnv := filepath.Join(dir, "sym.env")
+		if err := os.Symlink(envFile, symEnv); err == nil {
+			if _, err := readDotEnv(symEnv); err == nil {
+				t.Fatal("expected error when .env is a symlink")
+			}
+		}
 
-		if err := loadDotEnv(envFile); err != nil {
-			t.Fatalf("loadDotEnv failed: %v", err)
+		oversized := filepath.Join(dir, "big.env")
+		if err := os.WriteFile(oversized, bytes.Repeat([]byte("A"), maxDotEnvBytes+1), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		if got := os.Getenv("PORT"); got != "8282" {
-			t.Errorf("PORT was overridden: got %q, want %q", got, "8282")
+		if _, err := readDotEnv(oversized); err == nil {
+			t.Fatal("expected error when .env exceeds 64 KiB")
 		}
-		if got := os.Getenv("POLL_INTERVAL"); got != "3m" {
+
+		dotEnv, err := readDotEnv(envFile)
+		if err != nil {
+			t.Fatalf("readDotEnv failed: %v", err)
+		}
+		if _, exists := dotEnv["PATH"]; exists {
+			t.Fatal("readDotEnv accepted non-allowlisted key PATH")
+		}
+		if _, exists := dotEnv["LD_PRELOAD"]; exists {
+			t.Fatal("readDotEnv accepted non-allowlisted key LD_PRELOAD")
+		}
+
+		lookup := func(k string) (string, bool) {
+			if k == "PORT" {
+				return "8282", true
+			}
+			return "", false
+		}
+		getenv := envWithDotEnv(lookup, dotEnv)
+		if got := getenv("PORT"); got != "8282" {
+			t.Errorf("PORT = %q, want %q", got, "8282")
+		}
+		if got := getenv("POLL_INTERVAL"); got != "3m" {
 			t.Errorf("POLL_INTERVAL = %q, want %q", got, "3m")
 		}
-		if got := os.Getenv("CACHE_TTL"); got != "9m" {
+		if got := getenv("CACHE_TTL"); got != "9m" {
 			t.Errorf("CACHE_TTL = %q, want %q", got, "9m")
 		}
 	})
@@ -215,13 +295,17 @@ func TestParseConfigAndDotEnvPrecedence(t *testing.T) {
 	t.Run("invalid values fail closed", func(t *testing.T) {
 		badCases := [][]string{
 			{"--port", "0"},
-			{"--port", "70000"},
+			{"--port", "-1"},
+			{"--port", "65536"},
 			{"--port", "abc"},
+			{"--port", ""},
+			{"--agy-bin", ""},
+			{"--agy-bin", "bad\x00path"},
 			{"--poll-interval", "0s"},
 			{"--cache-ttl", "-5m"},
+			{"--poll-interval", "5m", "--cache-ttl", "4m"},
 			{"--cmd-timeout", "bad"},
-			{"--from-source"},
-			{"--require-attestation"},
+			{"--upgrade"},
 			{"unexpected-arg"},
 		}
 		for _, args := range badCases {
@@ -246,7 +330,7 @@ func (f *fakeFetcher) FetchUsage(_ context.Context) (QuotaSnapshot, error) {
 	return f.snap, nil
 }
 
-func TestUsageCacheRetentionAndTTLExpiry(t *testing.T) {
+func TestUsageCacheRetentionTTLExpiryAndConcurrency(t *testing.T) {
 	baseNow := time.Date(2026, 12, 26, 4, 0, 0, 0, time.UTC)
 	currentNow := baseNow
 
@@ -293,9 +377,27 @@ func TestUsageCacheRetentionAndTTLExpiry(t *testing.T) {
 	if expired.UpdatedAt != baseNow.Format(time.RFC3339) {
 		t.Errorf("expired UpdatedAt = %q, want %q", expired.UpdatedAt, baseNow.Format(time.RFC3339))
 	}
+
+	// 5. Concurrent PollOnce + Response safety
+	concCache := NewUsageCache(&fakeFetcher{snap: snap}, 5*time.Minute)
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for range 50 {
+				if id%2 == 0 {
+					concCache.PollOnce(context.Background())
+				} else {
+					_ = concCache.Response()
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
 }
 
-func TestHTTPHandlersNeverExecuteFetcher(t *testing.T) {
+func TestHTTPHandlersStatusCodesHeadersAndNoExec(t *testing.T) {
 	baseNow := time.Date(2026, 12, 26, 6, 13, 0, 0, time.UTC)
 	snap, err := ParseUsageJSON([]byte(realAgySampleJSON))
 	if err != nil {
@@ -304,15 +406,24 @@ func TestHTTPHandlersNeverExecuteFetcher(t *testing.T) {
 	fetcher := &fakeFetcher{snap: snap}
 	cache := NewUsageCache(fetcher, 15*time.Minute)
 	cache.now = func() time.Time { return baseNow }
-	cache.PollOnce(context.Background())
+	handler := newHandler(cache)
 
+	// 1. Before initial poll -> GET /usage returns HTTP 503 Service Unavailable
+	recErr := httptest.NewRecorder()
+	handler.ServeHTTP(recErr, httptest.NewRequest(http.MethodGet, "/usage", nil))
+	if recErr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("uninitialized /usage status = %d, want %d", recErr.Code, http.StatusServiceUnavailable)
+	}
+	if got := recErr.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+
+	// 2. Populate cache -> GET /usage returns HTTP 200 OK without executing fetcher in handler
+	cache.PollOnce(context.Background())
 	if got := fetcher.calls.Load(); got != 1 {
 		t.Fatalf("expected 1 poll call, got %d", got)
 	}
 
-	handler := newHandler(cache)
-
-	// GET /healthz
 	recH := httptest.NewRecorder()
 	handler.ServeHTTP(recH, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if recH.Code != http.StatusOK {
@@ -326,7 +437,6 @@ func TestHTTPHandlersNeverExecuteFetcher(t *testing.T) {
 		t.Errorf("/healthz = %+v", hResp)
 	}
 
-	// GET /usage
 	recU := httptest.NewRecorder()
 	handler.ServeHTTP(recU, httptest.NewRequest(http.MethodGet, "/usage", nil))
 	if recU.Code != http.StatusOK {
@@ -340,24 +450,51 @@ func TestHTTPHandlersNeverExecuteFetcher(t *testing.T) {
 		t.Errorf("/usage = %+v", uResp)
 	}
 
+	// 3. POST /usage -> HTTP 405
+	recPost := httptest.NewRecorder()
+	handler.ServeHTTP(recPost, httptest.NewRequest(http.MethodPost, "/usage", nil))
+	if recPost.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /usage status = %d, want 405", recPost.Code)
+	}
+
 	if got := fetcher.calls.Load(); got != 1 {
 		t.Fatalf("HTTP handler executed fetcher: calls=%d, want 1", got)
 	}
 }
 
-func TestAgyRunnerBoundedOutput(t *testing.T) {
+func TestAgyRunnerBoundedOutputAndErrors(t *testing.T) {
 	dir := t.TempDir()
-	script := filepath.Join(dir, "huge-agy.sh")
-	body := "#!/bin/sh\ndd if=/dev/zero bs=1024 count=2048 2>/dev/null | tr '\\0' 'x'\n"
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+
+	// 1. Oversized stdout
+	stdoutScript := filepath.Join(dir, "huge-stdout.sh")
+	if err := os.WriteFile(stdoutScript, []byte("#!/bin/sh\ndd if=/dev/zero bs=1024 count=2048 2>/dev/null | tr '\\0' 'x'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	runner := NewAgyRunner(stdoutScript, 5*time.Second)
+	runner.maxBytes = 1024
+	if _, err := runner.FetchUsage(context.Background()); err == nil || !strings.Contains(err.Error(), "exceeded limit") {
+		t.Fatalf("expected stdout limit error, got: %v", err)
+	}
 
-	runner := NewAgyRunner(script, 5*time.Second)
-	runner.maxBytes = 1024 // small bound for fast unit test
-	_, err := runner.FetchUsage(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "exceeded limit") {
-		t.Fatalf("expected output limit error, got: %v", err)
+	// 2. Oversized stderr
+	stderrScript := filepath.Join(dir, "huge-stderr.sh")
+	if err := os.WriteFile(stderrScript, []byte("#!/bin/sh\ndd if=/dev/zero bs=1024 count=2048 2>/dev/null | tr '\\0' 'e' >&2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runnerStderr := NewAgyRunner(stderrScript, 5*time.Second)
+	runnerStderr.maxBytes = 1024
+	if _, err := runnerStderr.FetchUsage(context.Background()); err == nil || !strings.Contains(err.Error(), "exceeded limit") {
+		t.Fatalf("expected stderr limit error, got: %v", err)
+	}
+
+	// 3. Command timeout
+	slowScript := filepath.Join(dir, "slow-agy.sh")
+	if err := os.WriteFile(slowScript, []byte("#!/bin/sh\nsleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runnerTimeout := NewAgyRunner(slowScript, 100*time.Millisecond)
+	if _, err := runnerTimeout.FetchUsage(context.Background()); err == nil {
+		t.Fatal("expected timeout error")
 	}
 }
 
@@ -373,6 +510,9 @@ func FuzzParseUsageJSON(f *testing.F) {
 		if err != nil {
 			return
 		}
+		if !snap.Gemini5h.Present && !snap.GeminiWeekly.Present && !snap.ThirdParty5h.Present && !snap.ThirdPartyWeekly.Present {
+			t.Fatalf("ParseUsageJSON succeeded with zero present buckets")
+		}
 		for _, b := range []BucketSnapshot{snap.Gemini5h, snap.GeminiWeekly, snap.ThirdParty5h, snap.ThirdPartyWeekly} {
 			if b.Percent < 0 || b.Percent > 100 {
 				t.Fatalf("percent out of range [0,100]: %d", b.Percent)
@@ -384,7 +524,7 @@ func FuzzParseUsageJSON(f *testing.F) {
 func FuzzParseConfig(f *testing.F) {
 	f.Add("8080", "/root/.local/bin/agy", "5m", "15m", "30s", "--port=8081")
 	f.Add("0", "", "0s", "-1m", "bad", "--version")
-	f.Add("65535", "agy", "1s", "1s", "1s", "")
+	f.Add("65535", "agy", "5m", "4m", "1s", "--help")
 	f.Add("99999", "a\x00b", "5m", "15m", "30s", "--unknown")
 
 	f.Fuzz(func(t *testing.T, port, agyBin, poll, ttl, timeout, extraArg string) {
@@ -400,10 +540,14 @@ func FuzzParseConfig(f *testing.F) {
 			args = strings.Fields(extraArg)
 		}
 		cfg, err := ParseConfig(args, func(k string) string { return env[k] })
-		if err != nil || cfg.ShowVersion || cfg.Upgrade {
+		if err != nil || cfg.ShowVersion || cfg.ShowHelp {
 			return
 		}
-		if cfg.PollInterval <= 0 || cfg.CacheTTL <= 0 || cfg.CmdTimeout <= 0 || cfg.AgyBin == "" {
+		p, perr := strconv.Atoi(cfg.Port)
+		if perr != nil || p < 1 || p > 65535 {
+			t.Fatalf("invalid accepted port: %q", cfg.Port)
+		}
+		if cfg.PollInterval <= 0 || cfg.CacheTTL < cfg.PollInterval || cfg.CmdTimeout <= 0 || cfg.AgyBin == "" || strings.ContainsRune(cfg.AgyBin, '\x00') {
 			t.Fatalf("invalid accepted config: %+v", cfg)
 		}
 	})

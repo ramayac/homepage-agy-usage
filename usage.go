@@ -282,7 +282,7 @@ func (r *AgyRunner) FetchUsage(ctx context.Context) (QuotaSnapshot, error) {
 	}()
 	go func() {
 		defer wg.Done()
-		stderrData, stderrErr = readBoundedStream(stderrPipe, r.maxBytes, nil)
+		stderrData, stderrErr = readBoundedStream(stderrPipe, r.maxBytes, cancel)
 	}()
 
 	wg.Wait()
@@ -291,7 +291,7 @@ func (r *AgyRunner) FetchUsage(ctx context.Context) (QuotaSnapshot, error) {
 	if stdoutErr != nil {
 		return QuotaSnapshot{}, fmt.Errorf("read agy stdout: %w", stdoutErr)
 	}
-	if stderrErr != nil && !errors.Is(stderrErr, errOutputLimitExceeded) {
+	if stderrErr != nil {
 		return QuotaSnapshot{}, fmt.Errorf("read agy stderr: %w", stderrErr)
 	}
 	if waitErr != nil {
@@ -359,10 +359,8 @@ func (c *UsageCache) PollOnce(ctx context.Context) {
 	c.mu.Unlock()
 }
 
-// StartPolling runs an immediate poll and repeats on interval until ctx is canceled.
-func (c *UsageCache) StartPolling(ctx context.Context, interval time.Duration) {
-	c.PollOnce(ctx)
-
+// RunTicker polls every interval until ctx is canceled.
+func (c *UsageCache) RunTicker(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -374,6 +372,12 @@ func (c *UsageCache) StartPolling(ctx context.Context, interval time.Duration) {
 			c.PollOnce(ctx)
 		}
 	}
+}
+
+// StartPolling runs an immediate poll and repeats on interval until ctx is canceled.
+func (c *UsageCache) StartPolling(ctx context.Context, interval time.Duration) {
+	c.PollOnce(ctx)
+	c.RunTicker(ctx, interval)
 }
 
 // Response builds a UsageResponse from the cached snapshot against current wall time.

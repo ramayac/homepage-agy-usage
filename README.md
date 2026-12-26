@@ -7,8 +7,8 @@ It polls `agy usage --json` in the background and serves flat JSON for Homepage 
 
 ### `GET /usage`
 
-Returns a flat JSON object from the in-memory cache.
-HTTP handlers do not execute `agy`.
+Returns a flat JSON object from the in-memory cache (`HTTP 200` when healthy, `HTTP 503` when unavailable).
+The server runs one initial poll before accepting connections, and HTTP handlers never execute `agy`.
 
 ```json
 {
@@ -35,11 +35,11 @@ HTTP handlers do not execute `agy`.
 
 - Countdowns update on every HTTP read against the current wall clock (`3d 21h`, `2h 21m`, `14m`, `<1m`, `Now`, or `--`).
 - On poll failure, the server keeps the last valid snapshot until `CACHE_TTL` expires.
-- Before the first valid poll or after `CACHE_TTL` expires, `status` is `"error"` and reset/summary fields are `"--"`.
+- If the initial poll fails or `CACHE_TTL` expires, `GET /usage` returns `HTTP 503` with `"status": "error"` and `"--"` for reset and summary fields so Homepage percent tiles do not display a false `0%` quota.
 
 ### `GET /healthz`
 
-Returns server health and version metadata:
+Returns server liveness and version metadata (`v`-prefixed tag on releases):
 
 ```json
 {"status":"ok","version":"v0.1.0"}
@@ -49,22 +49,20 @@ Returns server health and version metadata:
 
 CLI flags override environment variables.
 Environment variables override `.env` values.
-`.env` values do not override environment variables that are already set.
+Only regular `.env` files up to 64 KiB are read, and only the five configuration keys below are accepted.
 
 | Env Var | CLI Flag | Default | Description |
 | --- | --- | --- | --- |
 | `PORT` | `--port` | `8080` | HTTP listen port (`1` to `65535`). |
 | `AGY_BIN` | `--agy-bin` | `/root/.local/bin/agy` or `agy` | Path to the `agy` binary. Uses `/root/.local/bin/agy` when executable, otherwise falls back to `agy` on `PATH`. |
 | `POLL_INTERVAL` | `--poll-interval` | `5m` | Interval between background `agy usage --json` polls. |
-| `CACHE_TTL` | `--cache-ttl` | `15m` | Maximum age of a valid snapshot before `status` becomes `"error"`. |
+| `CACHE_TTL` | `--cache-ttl` | `15m` | Maximum age of a valid snapshot before `GET /usage` returns `HTTP 503` (`CACHE_TTL` must be `>= POLL_INTERVAL`). |
 | `CMD_TIMEOUT` | `--cmd-timeout` | `30s` | Maximum execution time for each `agy` invocation. |
 
 Additional CLI flags:
 
-- `--version`: Print `homepage-agy-usage <version> (<commit>, <date>)` and exit.
-- `--upgrade`: Download the latest GitHub Release archive, verify its SHA-256 checksum, verify provenance when `gh` is available, and replace the running binary atomically.
-- `--from-source`: Use with `--upgrade` to run `go install github.com/ramayac/homepage-agy-usage@<tag>`.
-- `--require-attestation`: Use with `--upgrade` to fail if provenance attestation is unavailable.
+- `--version`: Print `homepage-agy-usage <version> (<commit>, <date>)` and exit `0`.
+- `-h`, `--help`: Print flag usage and exit `0`.
 
 ## Setup in `antigravity-headless`
 

@@ -21,7 +21,9 @@ func findFreePort(t *testing.T) int {
 		t.Fatalf("listen ephemeral port: %v", err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close ephemeral listener: %v", err)
+	}
 	return port
 }
 
@@ -34,20 +36,30 @@ func TestBinaryE2E(t *testing.T) {
 	binPath := filepath.Join(tmpDir, "homepage-agy-usage")
 
 	buildCmd := exec.Command("go", "build",
-		"-ldflags", "-X main.version=v0.1.0-e2e -X main.commit=abc1234 -X main.date=2026-12-26T00:00:00Z",
+		"-trimpath", "-buildvcs=false",
+		"-ldflags", "-s -w -X main.version=v0.1.0 -X main.commit=abc1234 -X main.date=2026-12-26T00:00:00Z",
 		"-o", binPath, ".")
+	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("build binary failed: %v\n%s", err, string(out))
 	}
 
-	// 1. Verify --version
+	// 1. Verify --version and --help
 	verOut, err := exec.Command(binPath, "--version").CombinedOutput()
 	if err != nil {
 		t.Fatalf("--version failed: %v\n%s", err, string(verOut))
 	}
-	wantVer := "homepage-agy-usage v0.1.0-e2e (abc1234, 2026-12-26T00:00:00Z)"
+	wantVer := "homepage-agy-usage v0.1.0 (abc1234, 2026-12-26T00:00:00Z)"
 	if got := strings.TrimSpace(string(verOut)); got != wantVer {
 		t.Fatalf("--version = %q, want %q", got, wantVer)
+	}
+
+	helpOut, err := exec.Command(binPath, "--help").CombinedOutput()
+	if err != nil {
+		t.Fatalf("--help failed: %v\n%s", err, string(helpOut))
+	}
+	if !strings.Contains(string(helpOut), "Usage: homepage-agy-usage") {
+		t.Fatalf("unexpected --help output: %s", string(helpOut))
 	}
 
 	// Prepare controllable mock agy script (switches from healthy to failing via marker file).
@@ -81,24 +93,32 @@ EOF
 	if err := srvCmd.Start(); err != nil {
 		t.Fatalf("start server: %v", err)
 	}
+
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- srvCmd.Wait()
+	}()
+	cleanupDone := false
 	defer func() {
-		if srvCmd.ProcessState == nil {
-			_ = srvCmd.Process.Kill()
-			_ = srvCmd.Wait()
+		if cleanupDone {
+			return
 		}
+		_ = srvCmd.Process.Kill()
+		<-waitCh
 	}()
 
 	client := &http.Client{Timeout: 2 * time.Second}
 
-	// 2. Wait for /healthz
+	// 2. Wait for /healthz; because initial poll runs synchronously before ListenAndServe,
+	// the very first /usage call immediately after /healthz must return HTTP 200 with populated data.
 	var health healthResponse
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		resp, err := client.Get(baseURL + "/healthz")
 		if err == nil {
-			_ = json.NewDecoder(resp.Body).Decode(&health)
+			decodeErr := json.NewDecoder(resp.Body).Decode(&health)
 			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
+			if decodeErr == nil && resp.StatusCode == http.StatusOK {
 				break
 			}
 		}
@@ -107,35 +127,32 @@ EOF
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if health.Status != "ok" || health.Version != "v0.1.0-e2e" {
+	if health.Status != "ok" || health.Version != "v0.1.0" {
 		t.Fatalf("/healthz = %+v", health)
 	}
 
-	// 3. Wait for healthy /usage response
-	var usage UsageResponse
-	deadline = time.Now().Add(5 * time.Second)
-	for {
-		resp, err := client.Get(baseURL + "/usage")
-		if err == nil {
-			_ = json.NewDecoder(resp.Body).Decode(&usage)
-			_ = resp.Body.Close()
-			if usage.Status == "ok" {
-				break
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for healthy /usage, last=%+v", usage)
-		}
-		time.Sleep(50 * time.Millisecond)
+	// 3. Immediate /usage check (verifies initial synchronous poll completed before serving)
+	resp, err := client.Get(baseURL + "/usage")
+	if err != nil {
+		t.Fatalf("GET /usage failed: %v", err)
 	}
-	if usage.Gemini5hPercent != 84 || usage.ThirdParty5hPercent != 100 || usage.ThirdParty5hSummary != "100%" || usage.ThirdPartyWeeklyPercent != 95 {
+	var usage UsageResponse
+	if err := json.NewDecoder(resp.Body).Decode(&usage); err != nil {
+		_ = resp.Body.Close()
+		t.Fatalf("decode healthy /usage: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || usage.Status != "ok" {
+		t.Fatalf("initial /usage status=%d payload=%+v, want 200 ok", resp.StatusCode, usage)
+	}
+	if usage.Gemini5hPercent != 84 || usage.GeminiWeeklyPercent != 64 || usage.ThirdParty5hPercent != 100 || usage.ThirdParty5hSummary != "100%" || usage.ThirdPartyWeeklyPercent != 95 {
 		t.Fatalf("unexpected healthy /usage: %+v", usage)
 	}
-	if !strings.HasPrefix(usage.Gemini5hSummary, "84% (") {
-		t.Errorf("unexpected Gemini5hSummary: %q", usage.Gemini5hSummary)
+	if !strings.HasPrefix(usage.Gemini5hSummary, "84% (") || usage.UpdatedAt == "" {
+		t.Errorf("unexpected Gemini5hSummary/UpdatedAt: %+v", usage)
 	}
 
-	// 4. Flip mock agy to fail and wait for cache TTL to expire -> status == "error"
+	// 4. Flip mock agy to fail and wait for cache TTL to expire -> HTTP 503 + status == "error"
 	if err := os.WriteFile(failMarker, []byte("1"), 0o600); err != nil {
 		t.Fatalf("write fail marker: %v", err)
 	}
@@ -145,12 +162,12 @@ EOF
 		if err == nil {
 			_ = json.NewDecoder(resp.Body).Decode(&usage)
 			_ = resp.Body.Close()
-			if usage.Status == "error" {
+			if resp.StatusCode == http.StatusServiceUnavailable && usage.Status == "error" {
 				break
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for error /usage after cache TTL expiry, last=%+v", usage)
+			t.Fatalf("timed out waiting for HTTP 503 /usage after cache TTL expiry, last=%+v", usage)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -162,10 +179,9 @@ EOF
 	if err := srvCmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("send SIGTERM: %v", err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- srvCmd.Wait() }()
 	select {
-	case err := <-done:
+	case err := <-waitCh:
+		cleanupDone = true
 		if err != nil {
 			t.Fatalf("expected clean exit on SIGTERM, got: %v", err)
 		}

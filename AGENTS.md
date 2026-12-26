@@ -8,20 +8,20 @@ It runs `agy usage --json` in the background and exposes flat JSON on `GET /usag
 Keep this repository simple:
 - Use the Go standard library only. Do not add external dependencies to `go.mod`.
 - Build a static binary with `CGO_ENABLED=0` for 64-bit Linux and macOS.
-- Keep `agy` calls in the background poller only. HTTP handlers must read from the in-memory cache only.
+- Run one initial `agy` poll synchronously before serving HTTP, then poll in the background only. HTTP handlers must read from the in-memory cache only.
 
 ## Architecture
 
-- `main.go`: CLI flags (`--version`, `--upgrade`), HTTP server (`GET /usage`, `GET /healthz`), timeouts, and graceful shutdown.
-- `config.go`: `.env` loader and pure `ParseConfig(args, getenv)` configuration parser.
-- `usage.go`: `agy usage --json` runner with 1 MiB stream limits, JSON parser, countdown and summary formatters, and `sync.RWMutex` snapshot cache.
-- `internal/upgrade/`: Fail-closed self-upgrade (`upgrade.go`, `verify.go`, `upgrade_test.go`) with SHA-256 verification and optional `gh attestation verify`.
+- `main.go`: CLI entry point (`--help`, `--version`), initial synchronous poll, HTTP server (`GET /usage`, `GET /healthz`), timeouts, and graceful shutdown.
+- `config.go`: Regular-file `.env` reader (64 KiB cap, allowlisted config keys only) and `ParseConfig(args, getenv)` configuration parser (`CACHE_TTL >= POLL_INTERVAL`).
+- `usage.go`: `agy usage --json` runner with 1 MiB stream limits on both stdout and stderr, JSON parser, countdown and summary formatters, and `sync.RWMutex` snapshot cache.
 - `main_test.go`: Unit tests and fuzz tests (`FuzzParseUsageJSON`, `FuzzParseConfig`).
-- `e2e_test.go`: Real-binary end-to-end test using a temporary mock `agy` script and `SIGTERM`.
+- `e2e_test.go`: Real-binary end-to-end test (`CGO_ENABLED=0`) using a temporary mock `agy` script and `SIGTERM`.
 
 ## Security Rules
 
-- Bound `agy` stdout and stderr separately with 1 MiB limits.
+- Bound `agy` stdout and stderr separately with 1 MiB limits and cancel the subprocess on overflow.
+- Accept only regular `.env` files up to 64 KiB and read only allowlisted service config keys without mutating global process environment variables.
 - Never log tokens, credentials, or raw environment variables.
 - Keep all GitHub Actions pinned to 40-character commit SHAs.
 
@@ -29,7 +29,7 @@ Keep this repository simple:
 
 - `.github/CODEOWNERS` assigns `@ramayac` as owner of all files, with scoped exclusions for Dependabot auto-merge.
 - `.github/workflows/ci.yml` runs `ramayac/go-ci` (`ci / verify`, `ci / govulncheck`, `ci / security`).
-- `.github/workflows/release.yml` and `.goreleaser.yaml` publish `.tar.gz` archives and `checksums.txt` on `v*` tags.
+- `.github/workflows/release.yml` and `.goreleaser.yaml` publish `.tar.gz` archives and `checksums.txt` on `v*` tags (`main.version` standardized on `v`-prefixed `{{.Tag}}`).
 
 ## Commands
 

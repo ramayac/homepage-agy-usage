@@ -7,13 +7,13 @@ It runs `agy usage --json` in the background and exposes flat JSON on `GET /usag
 
 Keep this repository simple:
 - Use the Go standard library only. Do not add external dependencies to `go.mod`.
-- Build a static binary with `CGO_ENABLED=0` for 64-bit Linux and macOS.
+- Build a static binary with `CGO_ENABLED=0` for `linux/amd64`.
 - Run one initial `agy` poll synchronously before serving HTTP, then poll in the background only. HTTP handlers must read from the in-memory cache only.
 
 ## Architecture
 
 - `main.go`: CLI entry point (`--help`, `--version`), initial synchronous poll, HTTP server (`GET /usage`, `GET /healthz`), timeouts, and graceful shutdown.
-- `config.go`: Regular-file `.env` reader (64 KiB cap, allowlisted config keys only) and `ParseConfig(args, getenv)` configuration parser (`CACHE_TTL >= POLL_INTERVAL`).
+- `config.go`: Regular-file `.env` reader (64 KiB cap, allowlisted `AGY_USAGE_*` config keys only) and `ParseConfig(args, getenv)` configuration parser (`AGY_USAGE_CACHE_TTL >= AGY_USAGE_POLL_INTERVAL`).
 - `usage.go`: `agy usage --json` runner with 1 MiB stream limits on both stdout and stderr, JSON parser, countdown and summary formatters, and `sync.RWMutex` snapshot cache.
 - `main_test.go`: Unit tests and fuzz tests (`FuzzParseUsageJSON`, `FuzzParseConfig`).
 - `e2e_test.go`: Real-binary end-to-end test (`CGO_ENABLED=0`) using a temporary mock `agy` script and `SIGTERM`.

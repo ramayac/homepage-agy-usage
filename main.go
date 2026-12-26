@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"sync"
 	"syscall"
 	"time"
@@ -20,6 +21,37 @@ var (
 	date    = "unknown"
 )
 
+func init() {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		applyBuildInfo(bi)
+	}
+}
+
+func applyBuildInfo(bi *debug.BuildInfo) {
+	if bi == nil {
+		return
+	}
+	if version == "dev" && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		version = bi.Main.Version
+	}
+	for _, s := range bi.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			if commit == "none" && s.Value != "" {
+				if len(s.Value) > 7 {
+					commit = s.Value[:7]
+				} else {
+					commit = s.Value
+				}
+			}
+		case "vcs.time":
+			if date == "unknown" && s.Value != "" {
+				date = s.Value
+			}
+		}
+	}
+}
+
 func formatVersion() string {
 	return fmt.Sprintf("homepage-agy-usage %s (%s, %s)", version, commit, date)
 }
@@ -27,6 +59,7 @@ func formatVersion() string {
 type healthResponse struct {
 	Status  string `json:"status"`
 	Version string `json:"version"`
+	Commit  string `json:"commit"`
 }
 
 func newHandler(cache *UsageCache) http.Handler {
@@ -35,6 +68,7 @@ func newHandler(cache *UsageCache) http.Handler {
 		writeJSON(w, http.StatusOK, healthResponse{
 			Status:  "ok",
 			Version: version,
+			Commit:  commit,
 		})
 	})
 	mux.HandleFunc("GET /usage", func(w http.ResponseWriter, _ *http.Request) {

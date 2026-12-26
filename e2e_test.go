@@ -89,7 +89,7 @@ EOF
 		"--cache-ttl", "600ms",
 		"--cmd-timeout", "5s",
 	)
-	srvCmd.Env = append(os.Environ(), "PORT=", "AGY_BIN=")
+	srvCmd.Env = append(os.Environ(), "AGY_USAGE_PORT=", "AGY_USAGE_BIN=")
 	if err := srvCmd.Start(); err != nil {
 		t.Fatalf("start server: %v", err)
 	}
@@ -127,7 +127,7 @@ EOF
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if health.Status != "ok" || health.Version != "v0.1.0" {
+	if health.Status != "ok" || health.Version != "v0.1.0" || health.Commit != "abc1234" {
 		t.Fatalf("/healthz = %+v", health)
 	}
 
